@@ -71,7 +71,7 @@ def parse_fecha(valor: str | date | None) -> date | None:
     if isinstance(valor, date):
         return valor
     texto = str(valor).strip()
-    for formato in ("%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d", "%d/%m/%y", "%d.%m.%Y"):
+    for formato in ("%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d", "%d/%m/%y", "%d.%m.%Y", "%d-%m-%y", "%d.%m.%y"):
         try:
             return datetime.strptime(texto, formato).date()
         except ValueError:

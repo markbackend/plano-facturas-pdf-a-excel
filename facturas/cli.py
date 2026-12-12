@@ -10,7 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import cuit as cuit_util
-from .config import Config
+from .config import Config, ErrorConfig
 from .ejemplos import generar_set
 from .exportar import exportar_csv, exportar_excel, exportar_json
 from .extractor_ia import ExtractorIA
@@ -184,7 +184,11 @@ def crear_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = crear_parser().parse_args(argv)
-    config = Config.desde_entorno(args.env)
+    try:
+        config = Config.desde_entorno(args.env)
+    except ErrorConfig as error:
+        print(error, file=sys.stderr)
+        return 2
     configurar_logs("DEBUG" if args.verbose else config.log_nivel)
     try:
         return args.func(args, config)

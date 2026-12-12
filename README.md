@@ -110,6 +110,11 @@ Copiar `.env.example` a `.env` y completar. Todas las variables tienen valor por
 | `WEBHOOK_ENVIAR_REVISAR` | también manda las dudosas |
 | `CSV_SEPARADOR` | `;` por defecto (Excel en español) |
 
+Cada valor se revisa al arrancar. Si algo está mal escrito, el programa no arranca y dice el valor exacto a
+poner, un renglón por variable. Ejemplos: `TOLERANCIA_SUMA=1,50` -> `Arreglo: poné TOLERANCIA_SUMA=1.50`;
+`INTERVALO_VIGILAR=2 minutos` -> `INTERVALO_VIGILAR=120` (son segundos); `WEBHOOK_URL=http://...` -> la misma con
+`https://` (http solo se acepta para `localhost`); `IA_HABILITADA` y `WEBHOOK_ENVIAR_REVISAR` solo `true` o `false`.
+
 El webhook manda el header `Idempotency-Key` con el hash del PDF para que el ERP pueda descartar repetidos.
 
 ### Costo de la IA
@@ -123,8 +128,12 @@ factura es de centavos de dólar; conviene confirmarlo con los precios vigentes 
 .venv/Scripts/python.exe -m pytest
 ```
 
-79 pruebas, sin internet y sin claves: generan facturas PDF con reportlab (A, B, C, error de suma, escaneada,
+129 pruebas, sin internet y sin claves: generan facturas PDF con reportlab (A, B, C, error de suma, escaneada,
 archivo roto, CUIT inválido, número con columnas mezcladas) y verifican campo por campo lo extraído.
+`tests/test_formatos_reales.py` usa textos como los que saca pdfplumber del comprobante en línea de AFIP/ARCA
+(CUIT sin guiones, importes sin miles, "Otros Tributos" mezclado con los totales, "IVA Contenido" de la Ley 27.743)
+y de sistemas de gestión ("Total a pagar:", "C.A.E. Nro.:", "Fecha:" sola, el importe en el renglón de abajo).
+`tests/test_config.py` revisa que cada valor mal escrito del `.env` diga el arreglo exacto.
 La API de Anthropic y el ERP se simulan con `httpx.MockTransport` (`facturas/simulador.py`).
 
 ## Despliegue
@@ -154,6 +163,16 @@ facturas/
   cli.py                línea de comandos
 tests/                  pruebas (pytest)
 ```
+
+## PRIMERA VEZ CON EL CLIENTE
+
+1. Pedirle 10-20 PDF reales (los que más se repiten, uno de cada proveedor o sistema) y dejarlos en `muestras/`.
+2. Correr `python -m facturas procesar muestras --sin-mover --solo-nuevas --excel muestras.xlsx -v`.
+3. Abrir la hoja **Revisar**: cada fila dice qué falta o qué no cierra. Si falta un dato que el PDF tiene, sacar el
+   texto con `python -c "from facturas.extractor_reglas import leer_texto_pdf as t; print(t('muestras/X.pdf'))"`,
+   pegarlo en una prueba en `tests/test_formatos_reales.py` y agregar la etiqueta en
+   `facturas/extractor_reglas.py`. Si la suma no da por centavos, ajustar `TOLERANCIA_SUMA` (en pesos, con punto).
+4. Mostrarle al cliente el Excel con SUS facturas antes de conectar el webhook o programar la tarea.
 
 ## CÓMO ADAPTARLO A UN CLIENTE
 
@@ -195,8 +214,9 @@ Total típico: 2-6 horas según cuántos formatos raros y si hay integración co
 
 ## Limitaciones conocidas
 
-- Las reglas están probadas con PDF que siguen el formato de AFIP. Otros sistemas de facturación pueden
-  necesitar patrones nuevos (ver la checklist).
+- Las reglas están probadas con PDF generados que imitan AFIP y con textos armados según el formato del
+  comprobante en línea y de sistemas de gestión, no con PDF reales de clientes. Un sistema con otro diseño puede
+  necesitar patrones nuevos (ver "PRIMERA VEZ CON EL CLIENTE").
 - Los escaneados y las fotos dependen de la IA; sin clave quedan para revisar.
 - Las facturas en moneda extranjera se leen, pero no se guarda la moneda ni la cotización.
 - Se usa IA (Claude) como respaldo y fue programado con ayuda de herramientas de IA.
