@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import difflib
 import logging
 import re
+import unicodedata
+from dataclasses import fields
 from decimal import Decimal
 from pathlib import Path
 
@@ -11,7 +14,7 @@ import pdfplumber
 
 from . import cuit as cuit_util
 from .importes import parse_fecha, parse_importe
-from .modelo import CODIGOS_AFIP, Factura
+from .modelo import CAMPOS_IMPORTE, CODIGOS_AFIP, Factura
 
 log = logging.getLogger(__name__)
 
@@ -25,13 +28,18 @@ RE_COPIA = re.compile(r"^\s*(DUPLICADO|TRIPLICADO|CUADRUPLICADO)\s*$", re.M | re
 
 FLAGS = re.I
 # Solo espacios horizontales: el importe tiene que estar en la misma línea que la etiqueta
-IMPORTE = r"[ \t]*:?[ \t]*\$?[ \t]*(\(?-?\d[\d.,]*\)?)"
+# El símbolo de moneda es opcional: $, U$S, USD, US$, EUR o €
+MONEDA = r"(?:U\$[SD]|US\$|USD|EUR|€|\$)?"
+IMPORTE = r"[ \t]*:?[ \t]*" + MONEDA + r"[ \t]*(\(?-?\d[\d.,]*\)?)"
 FECHA = r"(\d{1,2}[/.-]\d{1,2}[/.-](?:\d{4}|\d{2}))(?!\d)"
 
 RE_CODIGO = re.compile(r"C[OÓ]D(?:IGO)?\.?\s*(?:N[°ºo]\.?)?\s*:?\s*0*(\d{1,3})\b", FLAGS)
-RE_LETRA_FACTURA = re.compile(r"\b(?:FACTURA|NOTA\s+DE\s+CR[EÉ]DITO|NOTA\s+DE\s+D[EÉ]BITO)\s+([ABCM])\b", FLAGS)
-RE_LETRA_SOLA = re.compile(r"^\s*([ABCM])\s*$", re.M)
-RE_COMPROBANTE = re.compile(r"\b(FACTURA|NOTA\s+DE\s+CR[EÉ]DITO|NOTA\s+DE\s+D[EÉ]BITO)\b", FLAGS)
+FCE = r"FACTURA\s+DE\s+CR[EÉ]DITO\s+ELECTR[OÓ]NICA(?:\s+MiPyMEs?)?(?:\s*\(FCE\))?"
+RE_LETRA_FACTURA = re.compile(
+    r"\b(?:" + FCE + r"|FACTURA|NOTA\s+DE\s+CR[EÉ]DITO|NOTA\s+DE\s+D[EÉ]BITO)\s+([ABCME])\b", FLAGS)
+RE_LETRA_SOLA = re.compile(r"^\s*([ABCME])\s*$", re.M)
+RE_COMPROBANTE = re.compile(
+    r"\b(FACTURA\s+DE\s+CR[EÉ]DITO\s+ELECTR[OÓ]NICA|FACTURA|NOTA\s+DE\s+CR[EÉ]DITO|NOTA\s+DE\s+D[EÉ]BITO)\b", FLAGS)
 
 RE_NUMERO = [
     # "Punto de Venta: 00003 Comp. Nro: 00001234"
@@ -81,7 +89,22 @@ ETIQUETAS_IMPORTE = {
     "total": [r"Importe\s+Total", r"\bTotal\s+(?:a\s+pagar|factura|comprobante|general)", r"\bTOTAL"],
 }
 RE_OTROS_TRIBUTOS = re.compile(r"Importe\s+Otros\s+Tributos" + IMPORTE, FLAGS)
-RE_PERCEPCION = re.compile(r"Percepci[oó]n[^\n$:]*" + IMPORTE, FLAGS)
+# Sin "Importe Otros Tributos" se suman los renglones de percepciones e impuestos internos
+RE_PERCEPCION = re.compile(
+    r"\b(?:Percepci[oó]n(?:es)?|Percep\.|Perc\.|Impuestos?\s+Internos|Imp\.\s*Internos)", FLAGS)
+RE_TOTAL_PERCEPCIONES = re.compile(r"\bTotal\s+(?:de\s+)?(?:Percepci[oó]n(?:es)?|Percep\.|Perc\.)", FLAGS)
+RE_AGENTE = re.compile(r"\bAg(?:ente|\.)\s+de\s+(?:Percepci|Perc)", FLAGS)
+# Un importe con 2 decimales que no sea una alícuota ("3,00%") ni parte de otro número ("RG 2408", "901-123")
+RE_MONTO = re.compile(r"(?<![\d.,])(-?\d[\d.]*,\d{2}|-?\d[\d,]*\.\d{2})(?![\d.,%]|\s*%)")
+
+# Moneda: "Moneda: Dólares", importes con U$S/USD/EUR, o el renglón de ARCA "tipo de cambio consignado de 1050,500000"
+RE_MONEDA = re.compile(r"\bMoneda\s*:?\s*(D[oó]lar|U\$[SD]|US\$|USD|DOL|Euro|EUR|060|Peso|PES|ARS|\$)", FLAGS)
+RE_USD = re.compile(r"(?:U\$[SD]|US\$|\bUSD)[ \t]*-?\d", FLAGS)
+RE_EUR = re.compile(r"(?:€|\bEUR)[ \t]*-?\d", FLAGS)
+RE_COTIZACION = re.compile(
+    r"(?:Tipo\s+de\s+cambio(?:\s+consignado)?(?:\s+de)?|Cotizaci[oó]n(?:\s+de\s+la\s+moneda)?)\s*:?\s*\$?\s*(\d[\d.,]*\d)",
+    FLAGS,
+)
 
 
 def leer_texto_pdf(ruta: str | Path) -> str:
@@ -111,13 +134,45 @@ def normalizar_texto(texto: str) -> str:
 def _ultimo_importe(texto: str, etiquetas: list[str]) -> Decimal | None:
     """Busca la última aparición de cada etiqueta (el bloque de totales suele estar al final)."""
     for etiqueta in etiquetas:
-        coincidencias = re.findall(etiqueta + IMPORTE, texto, FLAGS) or re.findall(
-            etiqueta + IMPORTE_ABAJO, texto, FLAGS | re.M)
-        for crudo in reversed(coincidencias):
-            valor = parse_importe(crudo)
+        coincidencias = list(re.finditer(etiqueta + IMPORTE, texto, FLAGS)) or list(
+            re.finditer(etiqueta + IMPORTE_ABAJO, texto, FLAGS | re.M))
+        for m in reversed(coincidencias):
+            # El importe es siempre el último grupo (si la etiqueta tiene paréntesis propios, no molestan)
+            valor = parse_importe(m.group(m.re.groups))
             if valor is not None:
                 return valor
     return None
+
+
+def _percepciones(texto: str) -> Decimal:
+    """Suma los renglones de percepciones; si hay un "Total percepciones", usa solo ese."""
+    renglones = [linea for linea in texto.splitlines() if RE_PERCEPCION.search(linea) and not RE_AGENTE.search(linea)]
+    totales = [linea for linea in renglones if RE_TOTAL_PERCEPCIONES.search(linea)]
+    suma = Decimal("0.00")
+    for linea in totales[-1:] or renglones:
+        etiqueta = (RE_TOTAL_PERCEPCIONES.search(linea) if totales else None) or RE_PERCEPCION.search(linea)
+        m = RE_MONTO.search(linea, etiqueta.end())
+        if m:
+            suma += parse_importe(m.group(1)) or Decimal("0.00")
+    return suma
+
+
+def _moneda(texto: str) -> tuple[str, Decimal | None]:
+    m = RE_MONEDA.search(texto)
+    if m:
+        nombre = m.group(1).upper()
+        moneda = "USD" if nombre[:1] in "DU" else "EUR" if nombre[:1] in "E0" else "ARS"
+    else:
+        moneda = "USD" if RE_USD.search(texto) else "EUR" if RE_EUR.search(texto) else "ARS"
+    if moneda == "ARS":
+        return moneda, None
+    m = RE_COTIZACION.search(texto)
+    cotizacion = parse_importe(m.group(1), decimales=6) if m else None
+    return moneda, cotizacion if cotizacion and cotizacion > 0 else None
+
+
+def _sin_acentos(valor: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", valor) if unicodedata.category(c) != "Mn")
 
 
 def _limpiar_razon(valor: str) -> str:
@@ -141,7 +196,7 @@ def extraer_de_texto(texto: str) -> Factura:
             f.tipo = m.group(1).upper()
         m = RE_COMPROBANTE.search(texto)
         if m:
-            f.comprobante = re.sub(r"\s+", " ", m.group(1).upper()).replace("É", "E")
+            f.comprobante = _sin_acentos(re.sub(r"\s+", " ", m.group(1).upper()))
 
     # Punto de venta y número
     for patron in RE_NUMERO:
@@ -185,12 +240,13 @@ def extraer_de_texto(texto: str) -> Factura:
             setattr(f, campo, valor)
 
     m = RE_OTROS_TRIBUTOS.findall(texto)
-    if m:
+    if "percepciones" in ETIQUETAS_IMPORTE and f.percepciones:
+        pass  # el cliente tiene su propia etiqueta de percepciones y ya se leyó
+    elif m:
         f.percepciones = parse_importe(m[-1]) or Decimal("0.00")
     else:
-        f.percepciones = sum(
-            (parse_importe(v) or Decimal("0.00") for v in RE_PERCEPCION.findall(texto)), Decimal("0.00")
-        )
+        f.percepciones = _percepciones(texto)
+    f.moneda, f.cotizacion = _moneda(texto)
 
     # CAE
     m = RE_CAE.search(texto)
@@ -204,7 +260,47 @@ def extraer_de_texto(texto: str) -> Factura:
     return f
 
 
+def contar_comprobantes(texto: str) -> list[str]:
+    """CAE distintos del texto. Más de uno = el PDF trae varias facturas juntas."""
+    return list(dict.fromkeys(RE_CAE.findall(normalizar_texto(texto))))
+
+
 def extraer_pdf(ruta: str | Path) -> tuple[Factura, str]:
     """Lee el PDF y aplica las reglas. Devuelve (factura, texto)."""
     texto = leer_texto_pdf(ruta)
     return extraer_de_texto(texto) if texto.strip() else Factura(), texto
+
+
+def revisar_etiquetas(etiquetas: dict | None = None) -> None:
+    """Revisa ETIQUETAS_IMPORTE al importar el módulo. Si algo está mal, dice el renglón exacto a poner."""
+    etiquetas = ETIQUETAS_IMPORTE if etiquetas is None else etiquetas
+    errores: list[str] = []
+    for campo, patrones in etiquetas.items():
+        if campo not in CAMPOS_IMPORTE:
+            parecido = difflib.get_close_matches(str(campo), CAMPOS_IMPORTE, n=1, cutoff=0.5)
+            if campo in {c.name for c in fields(Factura)}:
+                arreglo = f'agregá "{campo}", a CAMPOS_IMPORTE en facturas/modelo.py'
+            elif parecido:
+                arreglo = f"cambiá '{campo}' por '{parecido[0]}'"
+            else:
+                arreglo = (f'agregá {campo}: Decimal = Decimal("0.00") a la clase Factura y "{campo}", '
+                           f"a CAMPOS_IMPORTE, los dos en facturas/modelo.py")
+            errores.append(f"ETIQUETAS_IMPORTE: '{campo}' no es un campo de importe. Arreglo: {arreglo}")
+            continue
+        if isinstance(patrones, str):
+            errores.append(f"ETIQUETAS_IMPORTE['{campo}'] tiene que ser una lista. Arreglo: poné \"{campo}\": [r'{patrones}'],")
+            continue
+        for patron in patrones:
+            try:
+                re.compile(patron + IMPORTE, FLAGS)
+            except re.error as exc:
+                literal = re.escape(patron).replace("\\ ", " ")
+                errores.append(
+                    f"ETIQUETAS_IMPORTE['{campo}']: r'{patron}' no es una expresión válida ({exc}). "
+                    f"Arreglo: poné r'{literal}' (paréntesis y puntos con barra adelante)"
+                )
+    if errores:
+        raise ValueError("Error en facturas/extractor_reglas.py:\n" + "\n".join(errores))
+
+
+revisar_etiquetas()

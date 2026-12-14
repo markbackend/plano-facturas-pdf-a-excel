@@ -50,8 +50,14 @@ def validar(f: Factura, tolerancia: Decimal = Decimal("0.05")) -> list[str]:
                 f"La suma no da: neto + impuestos = {suma:.2f} pero el total es {f.total:.2f} "
                 f"(diferencia {diferencia:.2f})"
             )
-        if f.total <= 0 and f.comprobante == "FACTURA":
+        if f.total <= 0 and f.comprobante.startswith("FACTURA"):
             problemas.append("Total cero o negativo")
+
+    if f.moneda != "ARS" and not f.cotizacion:
+        problemas.append(
+            f"Factura en {f.moneda} sin cotización: no se puede pasar a pesos. Arreglo: buscá en el PDF el tipo de "
+            f"cambio y agregá su etiqueta a RE_COTIZACION en facturas/extractor_reglas.py"
+        )
 
     if not f.cae:
         problemas.append("Falta el CAE")

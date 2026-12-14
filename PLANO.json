@@ -1,7 +1,7 @@
 {
   "nombre": "Facturas PDF a Excel (AFIP)",
   "sirve_para": [
-    "Leer facturas electrónicas argentinas en PDF (A, B, C, M) y pasarlas a Excel, CSV o JSON",
+    "Leer facturas electrónicas argentinas en PDF (A, B, C, M, E, FCE MiPyME, notas de crédito y débito) y pasarlas a Excel, CSV o JSON",
     "Validar CUIT (dígito verificador), sumas neto + IVA + percepciones = total y CAE",
     "Respaldo con IA (Claude) para PDF escaneados o con formatos que las reglas no entienden",
     "Procesar o vigilar una carpeta sin repetir archivos (hash) y mover a procesadas/errores",
@@ -20,7 +20,7 @@
     "automatización contable pyme"
   ],
   "lenguaje": "Python 3.12 (pdfplumber, openpyxl, httpx, reportlab)",
-  "pruebas": "129 pasan, 0 fallan",
+  "pruebas": "156 pasan, 0 fallan",
   "horas_adaptar": "2-6",
   "precio_sugerido_usd": "150-400"
 }

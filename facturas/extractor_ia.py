@@ -18,7 +18,7 @@ import httpx
 
 from . import cuit as cuit_util
 from .importes import parse_fecha, parse_importe
-from .modelo import CAMPOS_IMPORTE, CODIGOS_AFIP, Factura
+from .modelo import CAMPOS_IMPORTE, CODIGOS_AFIP, MONEDAS, TIPOS, Factura
 
 log = logging.getLogger(__name__)
 
@@ -35,7 +35,7 @@ SISTEMA = (
 INSTRUCCION = """Extraé estos campos de la factura adjunta y devolvé un JSON con exactamente estas claves:
 {
   "comprobante": "FACTURA" | "NOTA DE CREDITO" | "NOTA DE DEBITO",
-  "tipo": "A" | "B" | "C" | "M",
+  "tipo": "A" | "B" | "C" | "M" | "E",
   "codigo": "código AFIP de 3 dígitos, ej. 001",
   "punto_venta": "5 dígitos",
   "numero": "8 dígitos",
@@ -53,6 +53,8 @@ INSTRUCCION = """Extraé estos campos de la factura adjunta y devolvé un JSON c
   "iva_otros": número (IVA 5% y 2,5%),
   "percepciones": número (importe otros tributos / percepciones),
   "total": número,
+  "moneda": "ARS" | "USD" | "EUR",
+  "cotizacion": número (tipo de cambio a pesos) o null si es en pesos,
   "cae": "14 dígitos",
   "vencimiento_cae": "AAAA-MM-DD"
 }
@@ -90,7 +92,7 @@ def factura_desde_ia(datos: dict) -> Factura:
     f = Factura(origen="ia")
 
     tipo = _texto(datos.get("tipo")).upper()
-    if tipo and tipo not in ("A", "B", "C", "M"):
+    if tipo and tipo not in TIPOS:
         raise ErrorIA(f"Tipo de factura inválido devuelto por la IA: {tipo!r}")
     f.tipo = tipo
 
@@ -130,6 +132,16 @@ def factura_desde_ia(datos: dict) -> Factura:
         if valor is None:
             raise ErrorIA(f"Importe inválido en {campo}: {crudo!r}")
         setattr(f, campo, valor)
+
+    moneda = _texto(datos.get("moneda")).upper()
+    moneda = {"PES": "ARS", "$": "ARS", "DOL": "USD", "U$S": "USD", "060": "EUR"}.get(moneda, moneda)
+    if moneda and moneda not in MONEDAS:
+        raise ErrorIA(f"Moneda inválida devuelta por la IA: {moneda!r}")
+    f.moneda = moneda or "ARS"
+    if f.moneda != "ARS" and datos.get("cotizacion") not in (None, ""):
+        f.cotizacion = parse_importe(datos.get("cotizacion"), decimales=6)
+        if f.cotizacion is None:
+            raise ErrorIA(f"Cotización inválida: {datos.get('cotizacion')!r}")
     return f
 
 

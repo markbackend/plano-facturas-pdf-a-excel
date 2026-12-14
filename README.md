@@ -5,15 +5,22 @@ Pensado para pymes y estudios contables que hoy cargan a mano las facturas de pr
 
 ## Qué resuelve
 
-- Extrae de cada factura AFIP: tipo (A/B/C/M), código, punto de venta, número, fecha, CUIT y razón social
+- Extrae de cada factura AFIP: tipo (A/B/C/M/E), código, punto de venta, número, fecha, CUIT y razón social
   del emisor y del receptor, neto gravado, no gravado, exento, IVA 21% / 10,5% / 27% (y 5% / 2,5%),
-  percepciones (importe otros tributos), total, CAE y vencimiento del CAE.
+  percepciones (importe otros tributos, o la suma de "Percepción", "Perc.", "Percep." e impuestos internos),
+  total, moneda y cotización, CAE y vencimiento del CAE.
+- Reconoce facturas, notas de crédito y de débito, recibos, Factura E y Factura de Crédito Electrónica MiPyME
+  (códigos 201 a 213). En la hoja Resumen las notas de crédito restan y lo que está en dólares o euros se pasa a
+  pesos con la cotización de la factura.
 - Controla cada factura:
   - dígito verificador de los CUIT;
   - que neto + IVA + percepciones dé el total (con tolerancia configurable);
   - CAE de 14 dígitos y vencimiento no anterior a la fecha;
   - que una factura A tenga CUIT del receptor y IVA discriminado, y que una B/C no lo tenga;
-  - que no se cargue dos veces el mismo comprobante.
+  - que no se cargue dos veces el mismo comprobante (una nota de crédito con el mismo número que una factura
+    no cuenta como repetida);
+  - que una factura en moneda extranjera traiga la cotización;
+  - que el PDF no traiga varias facturas juntas (varios CAE distintos).
 - Las reglas (pdfplumber + expresiones regulares) resuelven los PDF generados por AFIP y la mayoría de
   los sistemas de facturación. Para los que no entiende (escaneados, formatos raros) puede usar IA
   (Claude de Anthropic) y valida el JSON que devuelve. Sin clave de IA, esos PDF quedan marcados para revisar.
@@ -128,11 +135,14 @@ factura es de centavos de dólar; conviene confirmarlo con los precios vigentes 
 .venv/Scripts/python.exe -m pytest
 ```
 
-129 pruebas, sin internet y sin claves: generan facturas PDF con reportlab (A, B, C, error de suma, escaneada,
+156 pruebas, sin internet y sin claves: generan facturas PDF con reportlab (A, B, C, error de suma, escaneada,
 archivo roto, CUIT inválido, número con columnas mezcladas) y verifican campo por campo lo extraído.
 `tests/test_formatos_reales.py` usa textos como los que saca pdfplumber del comprobante en línea de AFIP/ARCA
 (CUIT sin guiones, importes sin miles, "Otros Tributos" mezclado con los totales, "IVA Contenido" de la Ley 27.743)
 y de sistemas de gestión ("Total a pagar:", "C.A.E. Nro.:", "Fecha:" sola, el importe en el renglón de abajo).
+`tests/test_comprobantes_especiales.py` prueba percepciones con etiquetas de sistemas ("Perc. IIBB", "Percep. IVA
+RG 2408", sin dos puntos, "Agente de Percepción" en el encabezado), FCE MiPyME, Factura E, notas de crédito,
+dólares, PDF de dos páginas con duplicado y PDF con dos facturas juntas.
 `tests/test_config.py` revisa que cada valor mal escrito del `.env` diga el arreglo exacto.
 La API de Anthropic y el ERP se simulan con `httpx.MockTransport` (`facturas/simulador.py`).
 
@@ -182,14 +192,21 @@ Checklist, con el archivo a tocar y el tiempo estimado:
       `procesar muestras/ --sin-mover --solo-nuevas -v`. Ver qué queda en la hoja Revisar. *(30 min)*
 - [ ] **Formatos que no reconoce**: agregar etiquetas o patrones en `facturas/extractor_reglas.py`
       (`ETIQUETAS_IMPORTE`, `RE_NUMERO`, `RE_CUIT`...) y una prueba con el texto en
-      `tests/test_extractor_reglas.py` (ver `test_texto_con_formatos_alternativos`). *(30-60 min por formato raro)*
+      `tests/test_formatos_reales.py` (ver `test_sistema_de_gestion_con_otras_etiquetas`). *(30-60 min por formato raro)*
+      - Percepción con otro nombre ("Ret. IIBB", "Otros cargos"): ponerla en `ETIQUETAS_IMPORTE["percepciones"]`
+        (lista nueva) o agregar la palabra a `RE_PERCEPCION`.
+      - Factura en dólares que queda en Revisar por "sin cotización": agregar la etiqueta del tipo de cambio a
+        `RE_COTIZACION`.
+      - `ETIQUETAS_IMPORTE` y `COLUMNAS` se revisan al arrancar: si una clave o un tipo está mal escrito, el
+        programa no arranca y dice el cambio exacto (`Arreglo: cambiá 'iva21' por 'iva_21'`). Los paréntesis de
+        captura dentro de una etiqueta no molestan.
 - [ ] **Columnas del Excel** (orden, nombres, columnas propias del cliente como "Centro de costo"):
       `COLUMNAS` en `facturas/exportar.py`. *(15-30 min)*
 - [ ] **Formato de importación del ERP** (Tango, Bejerman, Xubio, Colppy, libro IVA compras): agregar una
       función de exportación en `facturas/exportar.py` y su opción en `facturas/cli.py`. *(1-2 h)*
 - [ ] **Envío a API/ERP**: `WEBHOOK_URL` y `WEBHOOK_TOKEN` en `.env`. Si el ERP espera otro JSON,
       armarlo en `EnviadorWebhook.enviar` (`facturas/webhook.py`). *(30-60 min)*
-- [ ] **Campos nuevos** (orden de compra, moneda, cotización, impuestos internos): agregarlos en
+- [ ] **Campos nuevos** (orden de compra, centro de costo, impuestos municipales): agregarlos en
       `facturas/modelo.py`, la regla en `extractor_reglas.py`, la clave en `INSTRUCCION` de
       `extractor_ia.py` y la columna en `exportar.py`. *(30 min por campo)*
 - [ ] **Controles propios** (proveedores autorizados, CUIT del receptor debe ser el del cliente, montos máximos):
@@ -218,7 +235,9 @@ Total típico: 2-6 horas según cuántos formatos raros y si hay integración co
   comprobante en línea y de sistemas de gestión, no con PDF reales de clientes. Un sistema con otro diseño puede
   necesitar patrones nuevos (ver "PRIMERA VEZ CON EL CLIENTE").
 - Los escaneados y las fotos dependen de la IA; sin clave quedan para revisar.
-- Las facturas en moneda extranjera se leen, pero no se guarda la moneda ni la cotización.
+- Moneda y cotización se reconocen con "Moneda:", "U$S"/"USD"/"EUR" en los importes, "Cotización:" y el renglón
+  de ARCA "tipo de cambio consignado de ...", armados según el formato publicado, no con PDF reales en dólares.
+- Un PDF con varias facturas juntas queda en Revisar con el aviso; no se separa solo.
 - Se usa IA (Claude) como respaldo y fue programado con ayuda de herramientas de IA.
 
 ## Licencia

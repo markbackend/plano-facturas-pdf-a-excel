@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import difflib
 import json
 import logging
 from decimal import Decimal
@@ -13,6 +14,8 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from . import cuit as cuit_util
+from dataclasses import fields
+
 from .modelo import ESTADO_OK, Factura
 
 log = logging.getLogger(__name__)
@@ -38,11 +41,48 @@ COLUMNAS = [
     ("iva_otros", "IVA otros", "importe"),
     ("percepciones", "Percepciones", "importe"),
     ("total", "Total", "importe"),
+    ("moneda", "Moneda", "texto"),
+    ("cotizacion", "Cotización", "importe"),
     ("cae", "CAE", "texto"),
     ("vencimiento_cae", "Vto. CAE", "fecha"),
     ("origen", "Origen", "texto"),
 ]
 COLUMNAS_REVISAR = [("estado", "Estado", "texto"), ("observaciones", "Observaciones", "texto")] + COLUMNAS
+
+TIPOS_COLUMNA = ("texto", "fecha", "importe", "cuit")
+PROPIEDADES = ("iva_total", "numero_completo", "clave")
+
+
+def revisar_columnas(columnas: list | None = None) -> None:
+    """Revisa COLUMNAS al importar el módulo. Si algo está mal, dice el valor exacto a poner."""
+    columnas = COLUMNAS if columnas is None else columnas
+    validas = [c.name for c in fields(Factura)] + list(PROPIEDADES)
+    errores: list[str] = []
+    for n, columna in enumerate(columnas, start=1):
+        if not isinstance(columna, tuple) or len(columna) != 3:
+            errores.append(
+                f"COLUMNAS, renglón {n}: {columna!r} tiene que ser (clave, título, tipo). "
+                f"Arreglo: poné por ejemplo (\"total\", \"Total\", \"importe\")"
+            )
+            continue
+        clave, titulo, tipo = columna
+        if clave not in validas:
+            parecido = difflib.get_close_matches(str(clave), validas, n=1, cutoff=0.5)
+            arreglo = (f"cambiá '{clave}' por '{parecido[0]}'" if parecido else
+                       f"agregá el campo '{clave}' en facturas/modelo.py o usá uno de: " + ", ".join(validas))
+            errores.append(f"COLUMNAS, renglón {n}: '{clave}' no es un campo de Factura. Arreglo: {arreglo}")
+        if tipo not in TIPOS_COLUMNA:
+            comunes = {"numero": "importe", "número": "importe", "monto": "importe", "float": "importe",
+                       "decimal": "importe", "date": "fecha", "str": "texto", "string": "texto"}
+            correcto = comunes.get(str(tipo).lower()) or (
+                difflib.get_close_matches(str(tipo), TIPOS_COLUMNA, n=1, cutoff=0.0) or ["texto"])[0]
+            errores.append(
+                f"COLUMNAS, renglón {n}: el tipo '{tipo}' no existe. Arreglo: cambiá '{tipo}' por '{correcto}'")
+    if errores:
+        raise ValueError("Error en facturas/exportar.py:\n" + "\n".join(errores))
+
+
+revisar_columnas()
 
 FORMATO_IMPORTE = "#,##0.00"
 FORMATO_FECHA = "DD/MM/YYYY"
@@ -99,19 +139,25 @@ def exportar_excel(facturas: list[Factura], ruta: str | Path) -> Path:
     resumen.append(["Concepto", "Valor"])
     for celda in resumen[1]:
         celda.font = Font(bold=True)
+    def suma(valor) -> float:
+        """En pesos y con las notas de crédito restando."""
+        return float(sum((f.signo * valor(f) * f.a_pesos for f in ok), Decimal(0)).quantize(Decimal("0.01")))
+
     filas = [
         ("Facturas OK", len(ok)),
         ("Para revisar / con error", len(dudosas)),
-        ("Neto gravado (OK)", float(sum((f.neto_gravado for f in ok), Decimal(0)))),
-        ("IVA total (OK)", float(sum((f.iva_total for f in ok), Decimal(0)))),
-        ("Percepciones (OK)", float(sum((f.percepciones for f in ok), Decimal(0)))),
-        ("Total facturado (OK)", float(sum((f.total or Decimal(0) for f in ok), Decimal(0)))),
+        ("Notas de crédito (OK, restan)", sum(1 for f in ok if f.es_nota_de_credito)),
+        ("En moneda extranjera (OK, pasadas a pesos)", sum(1 for f in ok if f.moneda != "ARS")),
+        ("Neto gravado (OK)", suma(lambda f: f.neto_gravado)),
+        ("IVA total (OK)", suma(lambda f: f.iva_total)),
+        ("Percepciones (OK)", suma(lambda f: f.percepciones)),
+        ("Total facturado (OK)", suma(lambda f: f.total or Decimal(0))),
     ]
     for fila in filas:
         resumen.append(list(fila))
-    for celda in resumen["B"][3:]:
+    for celda in resumen["B"][5:]:
         celda.number_format = FORMATO_IMPORTE
-    resumen.column_dimensions["A"].width = 28
+    resumen.column_dimensions["A"].width = 42
     resumen.column_dimensions["B"].width = 18
 
     libro.save(ruta)

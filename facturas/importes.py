@@ -9,8 +9,9 @@ from decimal import Decimal, InvalidOperation
 CENTAVOS = Decimal("0.01")
 
 
-def parse_importe(valor: str | int | float | Decimal | None) -> Decimal | None:
-    """Convierte '$ 1.234.567,89', '1234567.89', '1.500' o 1500 a Decimal con 2 decimales.
+def parse_importe(valor: str | int | float | Decimal | None, decimales: int = 2) -> Decimal | None:
+    """Convierte '$ 1.234.567,89', '1234567.89', '1.500' o 1500 a Decimal con 2 decimales
+    (o los que diga `decimales`, por ejemplo 6 para una cotización).
 
     Reglas: si hay punto y coma, el último que aparece es el separador decimal. Si solo hay coma,
     es decimal (formato argentino). Si solo hay puntos y forman grupos de 3 ('1.500'), son miles.
@@ -19,8 +20,9 @@ def parse_importe(valor: str | int | float | Decimal | None) -> Decimal | None:
         return None
     if isinstance(valor, bool):
         return None
+    cuanto = Decimal(1).scaleb(-decimales)
     if isinstance(valor, (int, float, Decimal)):
-        return Decimal(str(valor)).quantize(CENTAVOS)
+        return Decimal(str(valor)).quantize(cuanto)
 
     texto = str(valor).strip().replace("$", "").replace(" ", "").replace(" ", "")
     negativo = False
@@ -47,7 +49,7 @@ def parse_importe(valor: str | int | float | Decimal | None) -> Decimal | None:
             return None
 
     try:
-        numero = Decimal(texto).quantize(CENTAVOS)
+        numero = Decimal(texto).quantize(cuanto)
     except InvalidOperation:
         return None
     return -numero if negativo else numero

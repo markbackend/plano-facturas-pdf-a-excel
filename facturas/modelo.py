@@ -35,7 +35,25 @@ CODIGOS_AFIP = {
     51: ("FACTURA", "M"),
     52: ("NOTA DE DEBITO", "M"),
     53: ("NOTA DE CREDITO", "M"),
+    4: ("RECIBO", "A"),
+    9: ("RECIBO", "B"),
+    15: ("RECIBO", "C"),
+    19: ("FACTURA", "E"),
+    20: ("NOTA DE DEBITO", "E"),
+    21: ("NOTA DE CREDITO", "E"),
+    # Factura de Crédito Electrónica MiPyME (FCE)
+    201: ("FACTURA DE CREDITO ELECTRONICA", "A"),
+    202: ("NOTA DE DEBITO ELECTRONICA", "A"),
+    203: ("NOTA DE CREDITO ELECTRONICA", "A"),
+    206: ("FACTURA DE CREDITO ELECTRONICA", "B"),
+    207: ("NOTA DE DEBITO ELECTRONICA", "B"),
+    208: ("NOTA DE CREDITO ELECTRONICA", "B"),
+    211: ("FACTURA DE CREDITO ELECTRONICA", "C"),
+    212: ("NOTA DE DEBITO ELECTRONICA", "C"),
+    213: ("NOTA DE CREDITO ELECTRONICA", "C"),
 }
+TIPOS = ("A", "B", "C", "M", "E")
+MONEDAS = ("ARS", "USD", "EUR")
 
 ESTADO_OK = "ok"
 ESTADO_REVISAR = "revisar"
@@ -47,7 +65,7 @@ class Factura:
     archivo: str = ""
     hash: str = ""
     comprobante: str = ""  # FACTURA, NOTA DE CREDITO, NOTA DE DEBITO
-    tipo: str = ""  # A, B, C o M
+    tipo: str = ""  # A, B, C, M o E
     codigo: str = ""  # código AFIP con 3 dígitos: 001, 006, 011...
     punto_venta: str = ""  # 5 dígitos
     numero: str = ""  # 8 dígitos
@@ -65,6 +83,8 @@ class Factura:
     iva_otros: Decimal = Decimal("0.00")  # 5% y 2,5%
     percepciones: Decimal = Decimal("0.00")  # "Importe Otros Tributos" (percepciones IIBB, IVA, etc.)
     total: Decimal | None = None
+    moneda: str = "ARS"  # ARS, USD o EUR (los importes quedan en la moneda de la factura)
+    cotizacion: Decimal | None = None  # tipo de cambio a pesos; None si es en pesos
     cae: str = ""
     vencimiento_cae: date | None = None
     estado: str = ESTADO_REVISAR
@@ -78,6 +98,20 @@ class Factura:
         return self.iva_21 + self.iva_10_5 + self.iva_27 + self.iva_otros
 
     @property
+    def es_nota_de_credito(self) -> bool:
+        return self.comprobante.startswith("NOTA DE CREDITO")
+
+    @property
+    def signo(self) -> int:
+        """-1 para notas de crédito (restan en los totales), 1 para el resto."""
+        return -1 if self.es_nota_de_credito else 1
+
+    @property
+    def a_pesos(self) -> Decimal:
+        """Factor para pasar los importes a pesos (la cotización, o 1 si es en pesos o no se sabe)."""
+        return self.cotizacion if self.moneda != "ARS" and self.cotizacion else Decimal(1)
+
+    @property
     def numero_completo(self) -> str:
         """Ej.: 'A-00003-00001234'."""
         if not (self.tipo and self.punto_venta and self.numero):
@@ -89,6 +123,10 @@ class Factura:
         """Identifica el comprobante (para detectar la misma factura en dos PDF distintos)."""
         if not (self.cuit_emisor and self.numero_completo):
             return ""
+        # Cada tipo de comprobante tiene su numeración: la NC A 2-123 no repite la Factura A 2-123
+        if self.comprobante.startswith("NOTA DE"):
+            clase = "NC" if self.es_nota_de_credito else "ND"
+            return f"{self.cuit_emisor}|{clase}-{self.numero_completo}"
         return f"{self.cuit_emisor}|{self.numero_completo}"
 
     def a_dict(self) -> dict:
@@ -117,6 +155,10 @@ class Factura:
                 if importe is None and campo != "total":
                     importe = Decimal("0.00")
                 limpio[campo] = importe
+        if limpio.get("cotizacion") is not None:
+            limpio["cotizacion"] = parse_importe(limpio["cotizacion"], decimales=6)
+        if not limpio.get("moneda"):
+            limpio.pop("moneda", None)
         for campo in CAMPOS_FECHA:
             if campo in limpio:
                 limpio[campo] = parse_fecha(limpio[campo])

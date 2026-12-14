@@ -15,7 +15,7 @@ from typing import Callable
 
 from .config import Config
 from .extractor_ia import ErrorIA, ExtractorIA
-from .extractor_reglas import ErrorLectura, extraer_pdf
+from .extractor_reglas import ErrorLectura, contar_comprobantes, extraer_pdf
 from .modelo import ESTADO_ERROR, ESTADO_OK, ESTADO_REVISAR, Factura
 from .validaciones import campos_faltantes, validar
 from .webhook import EnviadorWebhook
@@ -140,6 +140,12 @@ class Procesador:
                 problemas_extra.append(f"No se pudo leer: {motivo}; IA no configurada (falta ANTHROPIC_API_KEY)")
 
         problemas = problemas_extra + validar(factura, self.config.tolerancia_suma)
+        caes = contar_comprobantes(texto)
+        if len(caes) > 1:
+            problemas.append(
+                f"El PDF trae {len(caes)} comprobantes distintos (CAE {', '.join(caes)}) y se leyó como uno solo. "
+                f"Arreglo: separalo en un PDF por factura y volvé a procesarlos"
+            )
         duplicada = self.registro.buscar_clave(factura.clave, excepto_hash=hash_)
         if duplicada:
             problemas.append(f"Posible duplicado: el comprobante ya se cargó desde {duplicada.archivo}")
